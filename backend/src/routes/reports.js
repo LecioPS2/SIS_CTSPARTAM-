@@ -7,31 +7,51 @@ router.use(requireAuth, requireRole('admin'));
 // GET /api/reports/payments/csv — exporta pagamentos em CSV
 router.get('/payments/csv', async (req, res) => {
   const { status, from, to } = req.query;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const filter = {};
-  if (status) filter.status = status;
   if (from || to) {
     filter.dueDate = {};
     if (from) filter.dueDate.$gte = from;
     if (to) filter.dueDate.$lte = to;
   }
 
-  const payments = await Payment.find(filter)
+  let payments = await Payment.find(filter)
     .populate('studentId', 'name email')
     .populate('planId', 'name')
-    .sort({ dueDate: -1 });
+    .sort({ dueDate: 1 });
+
+  const effectiveStatus = (p) => {
+    if (p.status === 'pago') return 'pago';
+    if (p.status === 'atrasado') return 'atrasado';
+    if (p.dueDate && p.dueDate < todayIso) return 'atrasado';
+    return 'pendente';
+  };
+
+  if (status === 'pago') {
+    payments = payments.filter((p) => effectiveStatus(p) === 'pago');
+  } else if (status === 'atrasado') {
+    payments = payments.filter((p) => effectiveStatus(p) === 'atrasado');
+  } else if (status === 'pendente') {
+    payments = payments.filter((p) => effectiveStatus(p) === 'pendente');
+  } else if (status === 'em_aberto') {
+    payments = payments.filter((p) => effectiveStatus(p) !== 'pago');
+  }
 
   const BOM = '\uFEFF';
-  const header = 'Aluna;Email;Plano;Valor;Vencimento;Pago em;Status;Método';
+  const header = 'Tipo;Referência/Aluna;Email;Plano;Valor;Vencimento;Pago em;Status;Método';
   const rows = payments.map((p) => {
     const j = p.toJSON();
+    const eff = effectiveStatus(j);
     return [
-      j.studentId?.name || '—',
+      j.type === 'saida' ? 'Saída' : 'Entrada',
+      j.type === 'saida' ? (j.description || 'Despesa') : (j.studentId?.name || '—'),
       j.studentId?.email || '—',
-      j.planId?.name || '—',
+      j.planId?.name || (j.type === 'saida' ? 'Despesa' : '—'),
       String(j.amount).replace('.', ','),
       j.dueDate || '—',
       j.paidAt || '—',
-      j.status || '—',
+      eff,
       j.method || '—',
     ].join(';');
   });
